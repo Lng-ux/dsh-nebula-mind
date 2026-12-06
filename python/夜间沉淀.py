@@ -42,9 +42,33 @@ def run(name, args, python=None):
     return ok, tail, err[-1] if err else ""
 
 
+def day_arousal():
+    """今天这一天的唤醒峰值（0…9，按 |delta| 算）。太平时低——那就不去升华。"""
+    try:
+        import mood_engine as ME
+        st = ME._load()
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000
+        peak = 0.0
+        for h in (st.get("history") or []):
+            try:
+                if float(h.get("at") or 0) >= today:
+                    peak = max(peak, abs(float(h.get("delta") or 0)))
+            except Exception:
+                continue
+        if peak == 0.0:
+            peak = float(st.get("_arousal") or 0) * 9.0
+        return round(peak, 2)
+    except Exception:
+        return 9.0
+
+
 def main():
     LOG.parent.mkdir(parents=True, exist_ok=True)
     lines = [f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} 夜间沉淀 ====="]
+    # 今天的起伏：低唤醒的日子不升华（阈值 3，跟 xin.py 那边一致）
+    day = day_arousal()
+    os.environ["NEBULA_DAY_AROUSAL"] = str(day)
+    lines.append(f"今日唤醒峰值: {day}")
     ok1, tail1, err1 = run("沉海", [str(XIN), "consolidate"])
     lines.append(f"沉海: {'ok' if ok1 else 'fail'} {tail1}{' / ' + err1 if err1 else ''}")
 

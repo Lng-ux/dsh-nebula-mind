@@ -838,8 +838,17 @@ def cmd_consolidate(dry=False):
                 r.pop("_fn", None)
             rewrite_jsonl(fn, arr)
     if not dry:
+        # 今天太平（没有明显起伏）就不升华：低唤醒的日子压出来的「判断」多半是套话。
+        # 阈值走 NEBULA_DAY_AROUSAL（0…9，按 |delta| 的当日峰值归一），默认 9 = 不拦。
         try:
-            cmd_reflect(quiet=True)      # 夜里顺手把同一主题的事实压成判断
+            _day = float(os.environ.get("NEBULA_DAY_AROUSAL", "9") or 9)
+        except Exception:
+            _day = 9.0
+        try:
+            if _day >= 3.0:
+                cmd_reflect(quiet=True)      # 夜里顺手把同一主题的事实压成判断
+            else:
+                print("今天没什么起伏（arousal %.1f），不升华" % _day)
         except Exception as _e:
             print("（升华这一步没跑成：%s）" % _e)
 

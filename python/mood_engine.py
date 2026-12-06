@@ -756,7 +756,7 @@ def apply(text: str, st: dict | None = None) -> dict:
     label = max(surf["dims"], key=lambda k: surf["dims"][k]) if any(surf["dims"].values()) else "calm"
     st["history"].append({"at": _now_ms(), "delta": round(delta, 2),
                           "value": surf["value"], "label": label,
-                          "why": text.strip()[:500]})
+                          "why": text.strip()[:500], "src": src})
     st["history"] = st["history"][-60:]
     st["at"] = _now_ms()
     _save(st)
@@ -775,7 +775,7 @@ def resolve(text_fragment: str = "", st: dict | None = None) -> int:
 
 
 
-def feed(delta: float, dim: str, why: str = "") -> dict:
+def feed(delta: float, dim: str, why: str = "", src: str = "judge") -> dict:
     """小模型判完给的这个「这一轮的心情涨跌」，落进引擎。
     表层吃全量、底色吃三成；八维按涨跌方向和 dim 加分；负面较大就记成一件没解开的结。"""
     delta = max(-9.0, min(9.0, float(delta or 0)))
@@ -835,7 +835,7 @@ def feed(delta: float, dim: str, why: str = "") -> dict:
             st["affection"]["level"] = round(max(0.0, st["affection"]["level"] + max(-2.0, delta * 0.12 * NEG_MULT)), 2)
     st["warm"] = {"value": warm["value"]}
     st["_arousal"] = round(_arousal(st), 3)   # 面板与夜间沉淀读它，免得每次再去算
-    st["history"].append({"at": int(time.time() * 1000), "delta": round(delta, 2),
+    st["history"].append({"at": int(time.time() * 1000), "delta": round(delta, 2), "src": src,
                           "dim": dim, "why": (why or "")[:500]})
     st["history"] = st["history"][-60:]
     _save(st)
@@ -885,7 +885,7 @@ def main() -> int:
             d = json.loads(raw)
         except Exception:
             d = {}
-        out = feed(d.get("delta") or 0, d.get("dim") or "", d.get("why") or "")
+        out = feed(d.get("delta") or 0, d.get("dim") or "", d.get("why") or "", d.get("source") or "judge")
         print(json.dumps(out, ensure_ascii=False))
     elif cmd == "resolve":
         frag = sys.argv[sys.argv.index("--text") + 1] if "--text" in sys.argv else ""

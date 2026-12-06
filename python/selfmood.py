@@ -75,7 +75,7 @@ def cmd_add(argv):
     # 有方向才真的推一下心境；只写话不写方向，就只是留个记录
     if delta or dim:
         try:
-            payload = json.dumps({"delta": delta, "dim": dim, "why": text}, ensure_ascii=False)
+            payload = json.dumps({"delta": delta, "dim": dim, "why": text, "source": "self"}, ensure_ascii=False)
             py = os.environ.get("NEBULA_PYTHON") or sys.executable
             r = subprocess.run([py, "-X", "utf8", os.path.join(HERE, "mood_engine.py"),
                                 "feed", "--json", payload],

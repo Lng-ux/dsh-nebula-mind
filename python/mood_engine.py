@@ -31,6 +31,13 @@ DIMS = ("happy", "calm", "sweet", "heartache", "worry", "sad", "jealous", "angry
 BASELINE = 70.0
 HALF_MOOD_H = 12.0
 HALF_DIM_MIN = 90.0
+# 没解开的结也要能自己消化：权重按这个半衰期慢慢变淡，
+# 够淡或者够老就退役进 resolved（留痕，但不再压底色）。
+KNOT_HALF_H = 72.0
+KNOT_RETIRE_H = 168.0
+KNOT_FLOOR = 0.08
+# 明显正面的那一轮，顺手把旧结啃一口（0.85 → 越谈越轻）
+KNOT_DIGEST = 0.85
 SURFACE_SHARE = 0.65          # 表层情绪里新事件的占比，剩下给底色
 
 # 八维各自散得多快（分钟）。负向留得比正向久——Kzeroko 的 NPC 情绪运行时实测：
@@ -375,11 +382,24 @@ def tick(st: dict | None = None, now_min: float | None = None) -> dict:
                 ph[k] = round(min(newv, p0 - drop), 3)
             else:
                 st[layer]["dims"][k] = round(cur * (1 - kd), 3)
-    # 没解开的结：每小时往底色里压一点，最多压 12 点
+    # 没解开的结：压底色，但会自己变淡；够淡/够老就退役，不永久压着
+    kept = []
     for u in st["unresolved"]:
         u["age_h"] = round((_now_ms() - u["at"]) / 3600000, 2)
-        pressure = min(12.0, u["weight"] * min(1.0, u["age_h"] / 24))
+        fresh_w = u["weight"] * math.pow(0.5, u["age_h"] / KNOT_HALF_H)
+        if u["age_h"] >= KNOT_RETIRE_H or fresh_w < KNOT_FLOOR:
+            st.setdefault("resolved", []).append({
+                "text": u.get("text", "")[:60],
+                "at": u.get("at"),
+                "weight": u.get("weight"),
+                "reason": "aged" if u["age_h"] >= KNOT_RETIRE_H else "faded",
+            })
+            st["resolved"] = st["resolved"][-20:]
+            continue
+        pressure = min(8.0, fresh_w * min(1.0, u["age_h"] / 24))
         st["underlying"]["value"] = round(max(0.0, st["underlying"]["value"] - pressure / 24), 2)
+        kept.append(u)
+    st["unresolved"] = kept
     # 激素：两相一起走——持续层按自己的半衰期回基线，瞬时层 5 倍速退。
     horm = st.setdefault("hormones", {k: v["base"] for k, v in HORMONES.items()})
     ph_h = _horm_phase(st)
@@ -418,7 +438,10 @@ def tick(st: dict | None = None, now_min: float | None = None) -> dict:
     _hsens_tick(st, mins)
     # 好感慢慢靠拢（涨得慢、掉得也慢）
     a = st["affection"]
-    a["level"] = round(a["level"] + (60 - a["level"]) * (1 - math.pow(0.5, mins / (24 * 60 * 30))), 2)
+    # 底色越干净（没压着的结），好感越能停在高处：锚点 60 → 68
+    knot_load = sum(float(u.get("weight", 0)) for u in st.get("unresolved", []))
+    anchor = 60 + 8 * max(0.0, 1 - min(1.0, knot_load / 3))
+    a["level"] = round(a["level"] + (anchor - a["level"]) * (1 - math.pow(0.5, mins / (24 * 60 * 30))), 2)
     _round_totals(st)
     _dust(st, _econf()["dust"])
     st["at"] = _now_ms()
@@ -654,6 +677,19 @@ def apply(text: str, st: dict | None = None) -> dict:
         ph[k] = round(min(surf["dims"][k], ph.get(k, 0.0) + d * _ec["phase_share"]), 3)
     if pos and not neg:
         st["affection"]["level"] = round(min(100.0, st["affection"]["level"] + 0.6), 2)
+        # 明显正面的一轮，顺手消化旧结：越谈越轻，淡到地就退役
+        if n >= 4 and st.get("unresolved"):
+            alive = []
+            for u in st["unresolved"]:
+                u["weight"] = round(float(u.get("weight", 0.5)) * KNOT_DIGEST, 3)
+                if u["weight"] < KNOT_FLOOR:
+                    st.setdefault("resolved", []).append({
+                        "text": u.get("text", "")[:60], "at": u.get("at"),
+                        "weight": u.get("weight"), "reason": "digested"})
+                    st["resolved"] = st["resolved"][-20:]
+                else:
+                    alive.append(u)
+            st["unresolved"] = alive
     if neg:
         st["affection"]["level"] = round(max(0.0, st["affection"]["level"] - 0.25), 2)
         # 强度够的负面，记一条"没解开的结"（之后解开可以手动 resolve）
@@ -713,7 +749,26 @@ def feed(delta: float, dim: str, why: str = "") -> dict:
     ph = _phase(st)
     ph[dim] = round(min(s["dims"][dim], ph.get(dim, 0.0) + gain * _econf()["phase_share"]), 3)
     if delta <= -6 and len(st["unresolved"]) < 10:
-        st["unresolved"].append({"at": int(time.time() * 1000), "text": (why or "")[:300], "weight": round(abs(delta) / 9.0, 2)})
+        st["unresolved"].append({"at": int(time.time() * 1000), "text": (why or "")[:300], "weight": round(abs(delta) / 9.0, 2), "age_h": 0})
+    # 好感：日常走的是这条路（feed），所以这里也得涨跌，不然一辈子停在 62
+    a = st["affection"]
+    if delta > 0:
+        a["level"] = round(min(100.0, a["level"] + min(0.8, delta * 0.1)), 2)
+        # 明显正面的一轮，顺手消化旧结：越谈越轻，淡到地就退役
+        if delta >= 3 and st.get("unresolved"):
+            alive = []
+            for kn in st["unresolved"]:
+                kn["weight"] = round(float(kn.get("weight", 0.5)) * KNOT_DIGEST, 3)
+                if kn["weight"] < KNOT_FLOOR:
+                    st.setdefault("resolved", []).append({
+                        "text": (kn.get("text") or "")[:60], "at": kn.get("at"),
+                        "weight": kn["weight"], "reason": "digested"})
+                    st["resolved"] = st["resolved"][-20:]
+                else:
+                    alive.append(kn)
+            st["unresolved"] = alive
+    elif delta < 0:
+        a["level"] = round(max(0.0, a["level"] + max(-0.5, delta * 0.06)), 2)
     st["history"].append({"at": int(time.time() * 1000), "delta": round(delta, 2),
                           "dim": dim, "why": (why or "")[:500]})
     st["history"] = st["history"][-60:]

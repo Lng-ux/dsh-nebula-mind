@@ -1741,6 +1741,13 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
     for i, k in enumerate(sorted(_pr, key=lambda x: -_pr[x])):
         rank_graph[k] = i
 
+    # 这一轮的托底（只给下面那条偏向用，失败就按 60 处理）
+    try:
+        import mood_engine as _MEa
+        _trust_aff = float(((_MEa.show() or {}).get("affection_trust")) or 60.0)
+    except Exception:
+        _trust_aff = 60.0
+
     # 哪些旧记忆已经被后来的新版本取代（只打折，不藏起来）
     sup = {}
     for r in read_jsonl("notes.jsonl"):
@@ -1806,6 +1813,10 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
         # 情绪共振：同色且强度够，更容易想起来
         if q_affect and top_dim and d["emo"] == top_dim and d["e"] >= 0.3:
             sc *= 1.0 + cf["w_emo"]
+        # 依恋偏向（只优化、不改排序基准）：查询本身带情绪时，带情绪标签的旧记忆
+        # 轻微提前——上限 6%，且只在信任 >= 65 时生效；干查询不触发。
+        if q_affect and _trust_aff >= 65 and d["emo"] in ("happy", "sweet", "heartache") and d["e"] >= 0.35:
+            sc *= 1.0 + min(0.06, 0.06 * (_trust_aff - 65) / 15.0)
         run = longest_run(query, d["text"])
         if run >= 2:
             sc *= 1.0 + 0.14 * min(run, 4)              # 整段原样命中，抬高

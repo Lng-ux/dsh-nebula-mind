@@ -859,6 +859,7 @@ def feed(delta: float, dim: str, why: str = "", src: str = "judge") -> dict:
             st["affection"]["level"] = round(max(0.0, st["affection"]["level"] + max(-2.0, delta * 0.12 * NEG_MULT)), 2)
     st["warm"] = {"value": warm["value"]}
     st["_arousal"] = round(_arousal(st), 3)   # 面板与夜间沉淀读它，免得每次再去算
+    st["_salience"] = _salience(st)            # 编码显著度：倒 U，面板也显示
     st["history"].append({"at": int(time.time() * 1000), "delta": round(delta, 2), "src": src,
                           "dim": dim, "why": (why or "")[:500]})
     st["history"] = st["history"][-60:]

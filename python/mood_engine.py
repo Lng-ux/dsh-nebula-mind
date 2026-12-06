@@ -34,6 +34,16 @@ HALF_DIM_MIN = 90.0
 # 没解开的结也要能自己消化：权重按这个半衰期慢慢变淡，
 # 够淡或者够老就退役进 resolved（留痕，但不再压底色）。
 KNOT_HALF_H = 72.0
+
+# 好感的两层：warm＝这几天的热度（三天退一半），trust＝攒下来的信任（十年尺度）
+# 依据：Gottman 5:1、Baumeister「四好抵一坏」、Slovic 信任涨慢毁快、PLOS 恋爱动力学（线性衰减 + 努力抬锚点）
+WARM_HALF_H = 72.0          # 当下热度：3 天半衰
+TRUST_BUILD_HALF_D = 10.0   # 信任往上长：10 天补一半
+TRUST_SETTLE_HALF_D = 20.0  # 信任往下收：20 天落一半（比涨慢，但不像下跌那么快）
+TRUST_WOUND = 5.0           # |delta| ≥ 5 才算碰到信任层，小情绪只动 warm
+NEG_MULT = 4.0              # 一次坏事 ≈ 四次好事（Baumeister），只在信任层生效
+TRUST_SHARE = 0.65          # 面板显示：0.65 × 信任 + 0.35 × 当下
+
 KNOT_RETIRE_H = 168.0
 KNOT_FLOOR = 0.08
 # 明显正面的那一轮，顺手把旧结啃一口（0.85 → 越谈越轻）
@@ -233,6 +243,7 @@ def _load() -> dict:
         "underlying": {"value": BASELINE, "dims": {k: 0.0 for k in DIMS}},
         "unresolved": [],
         "affection": {"level": 60.0, "trend": 0.0},
+        "warm": {"value": 60.0},
         "hormones": {k: v["base"] for k, v in HORMONES.items()},
         "history": [],
         "_phase": {k: 0.0 for k in DIMS},
@@ -358,6 +369,12 @@ def _phase(st: dict) -> dict:
     return ph
 
 
+def _anchor(st: dict) -> float:
+    """信任能停在哪：没压着的结时 68，结攒满 3.0 退回 60。"""
+    knot_load = sum(float(u.get("weight", 0)) for u in st.get("unresolved", []))
+    return 60 + 8 * max(0.0, 1 - min(1.0, knot_load / 3))
+
+
 def tick(st: dict | None = None, now_min: float | None = None) -> dict:
     st = st or _load()
     last = st.get("at") or _now_ms()
@@ -436,12 +453,15 @@ def tick(st: dict | None = None, now_min: float | None = None) -> dict:
     # 敏感度：冷落久了会变回"容易被点燃"，连着被点燃则会钝下去
     _sens_tick(st, mins)
     _hsens_tick(st, mins)
-    # 好感慢慢靠拢（涨得慢、掉得也慢）
+    # 信任：往锚点漂，但涨和落不对称（Slovic：建立慢、毁得快、修复更慢）
     a = st["affection"]
-    # 底色越干净（没压着的结），好感越能停在高处：锚点 60 → 68
-    knot_load = sum(float(u.get("weight", 0)) for u in st.get("unresolved", []))
-    anchor = 60 + 8 * max(0.0, 1 - min(1.0, knot_load / 3))
-    a["level"] = round(a["level"] + (anchor - a["level"]) * (1 - math.pow(0.5, mins / (24 * 60 * 30))), 2)
+    anchor = _anchor(st)
+    half_d = TRUST_BUILD_HALF_D if anchor >= a["level"] else TRUST_SETTLE_HALF_D
+    a["level"] = round(a["level"] + (anchor - a["level"]) * (1 - math.pow(0.5, mins / (24 * 60 * half_d))), 2)
+    # warm：这几天的热度，往信任靠，但退得快（3 天一半）
+    w = st.get("warm") or {"value": a["level"]}
+    w["value"] = round(w["value"] + (a["level"] - w["value"]) * (1 - math.pow(0.5, mins / (60 * WARM_HALF_H))), 2)
+    st["warm"] = w
     _round_totals(st)
     _dust(st, _econf()["dust"])
     st["at"] = _now_ms()
@@ -750,10 +770,16 @@ def feed(delta: float, dim: str, why: str = "") -> dict:
     ph[dim] = round(min(s["dims"][dim], ph.get(dim, 0.0) + gain * _econf()["phase_share"]), 3)
     if delta <= -6 and len(st["unresolved"]) < 10:
         st["unresolved"].append({"at": int(time.time() * 1000), "text": (why or "")[:300], "weight": round(abs(delta) / 9.0, 2), "age_h": 0})
-    # 好感：日常走的是这条路（feed），所以这里也得涨跌，不然一辈子停在 62
-    a = st["affection"]
+    # 好感分两层：warm（当下，三天退一半）与 trust（攒下来的，锚点漂移在 tick 里）
+    warm = st.get("warm") or {"value": st["affection"]["level"]}
     if delta > 0:
-        a["level"] = round(min(100.0, a["level"] + min(0.8, delta * 0.1)), 2)
+        warm_ceiling = min(100.0, st["affection"]["level"] + 12.0)   # 当下再热，也高不过信任一大截
+        warm["value"] = round(min(warm_ceiling, warm["value"] + min(1.2, delta * 0.15)), 2)
+        # 只有明显的正面才往信任上放一点（信任是慢的）
+        if delta >= 3:
+            # 只往锚点靠：越接近上限，涨得越少（信任不会无限涨）
+            room = max(0.0, (_anchor(st) - st["affection"]["level"]) / 20.0)
+            st["affection"]["level"] = round(min(100.0, st["affection"]["level"] + min(0.5, delta * 0.06) * min(1.0, room)), 2)
         # 明显正面的一轮，顺手消化旧结：越谈越轻，淡到地就退役
         if delta >= 3 and st.get("unresolved"):
             alive = []
@@ -768,7 +794,11 @@ def feed(delta: float, dim: str, why: str = "") -> dict:
                     alive.append(kn)
             st["unresolved"] = alive
     elif delta < 0:
-        a["level"] = round(max(0.0, a["level"] + max(-0.5, delta * 0.06)), 2)
+        warm["value"] = round(max(0.0, warm["value"] + max(-0.9, delta * 0.18)), 2)
+        # 碰到信任层才算「伤」：按 4 倍算（四好抵一坏），一次最多扣 2
+        if abs(delta) >= TRUST_WOUND:
+            st["affection"]["level"] = round(max(0.0, st["affection"]["level"] + max(-2.0, delta * 0.12 * NEG_MULT)), 2)
+    st["warm"] = {"value": warm["value"]}
     st["history"].append({"at": int(time.time() * 1000), "delta": round(delta, 2),
                           "dim": dim, "why": (why or "")[:500]})
     st["history"] = st["history"][-60:]
@@ -789,7 +819,9 @@ def show() -> dict:
         "dims": {k: round(v, 2) for k, v in s["dims"].items()},
         "label": _dominant(st),
         "unresolved": len(st["unresolved"]),
-        "affection": st["affection"]["level"],
+        "affection": round(TRUST_SHARE * st["affection"]["level"] + (1 - TRUST_SHARE) * float((st.get("warm") or {}).get("value", st["affection"]["level"])), 2),
+        "affection_trust": st["affection"]["level"],
+        "affection_warm": float((st.get("warm") or {}).get("value", st["affection"]["level"])),
         "history": st["history"][-8:],
         "hormone_sens": {k: round(float(v), 3) for k, v in _hsens_state(st).items()},
         "source": "engine",

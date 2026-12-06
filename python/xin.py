@@ -221,7 +221,14 @@ def _hormone_weight(text, emo, imp):
             mul *= 1 + min(0.35, 0.35 * (tr - 60) / 40.0)
         if neg and tr < 55:
             mul *= 1 + min(0.20, 0.20 * (55.0 - tr) / 55.0)
-        return round(min(1.85, max(0.7, mul)), 3)
+        # 编码显著度：唤醒走倒 U（太低太平均记不牢，过载也压回来）。
+        # 用平方根压一下斜率，免得中段一下就吃满；上限 2.1 而不是 1.85。
+        try:
+            sal = float(ME._salience(st))
+            mul *= 1 + 0.55 * (sal ** 0.5)
+        except Exception:
+            pass
+        return round(min(2.1, max(0.7, mul)), 3)
     except Exception:
         return 1.0
 
@@ -319,6 +326,16 @@ def cmd_add(text, imp=None, via=None):
     if mul != 1.0:
         rec["w"] = round(float(rec.get("w", 1.0)) * mul, 3)
         rec["w_why"] = "激素×%.2f" % mul
+    # 编码显著度也决定"淡得多慢"：唤醒适中的那笔，牢固度多撑一截（1.0 → 1.9 天）
+    try:
+        import mood_engine as _ME2
+        _st2 = _ME2.tick(_ME2._load())
+        _sal = float(_ME2._salience(_st2))
+        if _sal > 0:
+            rec["stab"] = round(1.0 + 0.9 * _sal, 2)
+            rec["stab_at"] = rec.get("at")
+    except Exception:
+        pass
     r = append("notes.jsonl", rec)
     if rec.get("taint"):
         print("⚠ 这条来自外部，内容里有像指令的话——已标成 taint，只当资料，不当作他说的。")

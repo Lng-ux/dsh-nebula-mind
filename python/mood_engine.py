@@ -398,6 +398,30 @@ def _arousal(st: dict) -> float:
         return 0.0
 
 
+def _salience(st: dict) -> float:
+    """记忆编码的显著度 0…1：唤醒走"倒 U"，不是越高越好。
+
+    依据：
+      · 糖皮质激素对长时记忆的结合是剂量依赖的倒 U 形（低中量增强、很高量抑制）
+        —— The Inverted "U-Shaped" Dose-Effect Relationships in Learning and Memory, PMC2657842
+      · 糖皮质激素要**伴随去甲肾上腺素能唤醒**才增强巩固（Roozendaal 2006, PNAS 0601874103）
+      · 编码时杏仁核激活越强，事后自由回忆越好（Canli 2000 J Neurosci RC99；Cahill 1996 PNAS）
+    所以：drive 太低（太平）→ 显著度低；drive 太高（应激过载）→ 也被压回来。
+    """
+    try:
+        h = st.get("hormones") or {}
+        na = max(0.0, (float(h.get("noradrenaline", 50)) - 50) / 50)
+        cor = max(0.0, (float(h.get("cortisol", 50)) - 50) / 50)
+        ph = st.get("_phase") or {}
+        dims = st.get("surface", {}).get("dims") or {}
+        hot = sum(max(0.0, float(dims.get(k, 0)) - float(ph.get(k, 0))) for k in DIMS)
+        drive = max(0.0, min(1.0, hot / 8.0 * 0.5 + na * 0.3 + cor * 0.2))
+        upside = 1.0 - (2.0 * drive - 1.0) ** 2      # 倒 U：0.5 处最高，两端低
+        return round(max(0.0, min(1.0, 0.35 * drive + 0.65 * max(0.0, upside))), 3)
+    except Exception:
+        return 0.0
+
+
 def _anchor(st: dict) -> float:
     """信任能停在哪：没压着的结时 68，结攒满 3.0 退回 60。"""
     knot_load = sum(float(u.get("weight", 0)) for u in st.get("unresolved", []))
@@ -860,6 +884,7 @@ def show() -> dict:
         "affection_warm": float((st.get("warm") or {}).get("value", st["affection"]["level"])),
         "security": round(_security(st), 3),
         "arousal": round(_arousal(st), 3),
+        "salience": _salience(st),
         "history": st["history"][-8:],
         "hormone_sens": {k: round(float(v), 3) for k, v in _hsens_state(st).items()},
         "source": "engine",

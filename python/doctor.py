@@ -16,6 +16,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Windows 控制台默认是 GBK，直接 print ✅ 会 UnicodeEncodeError（用户看到的是 traceback）。
+# 这里把 stdout 改成 utf-8 + replace：能显示就显示，显示不了也只是问号，不会崩。
+try:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths as P  # noqa: E402
 

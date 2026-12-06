@@ -43,6 +43,12 @@ TRUST_SETTLE_HALF_D = 20.0  # 信任往下收：20 天落一半（比涨慢，�
 TRUST_WOUND = 5.0           # |delta| ≥ 5 才算碰到信任层，小情绪只动 warm
 NEG_MULT = 4.0              # 一次坏事 ≈ 四次好事（Baumeister），只在信任层生效
 TRUST_SHARE = 0.65          # 面板显示：0.65 × 信任 + 0.35 × 当下
+# 依恋安全度（trust 归一）当调节器：安全的人恢复快、压力反应小（Mikulincer & Shaver；Ditzen 催产素-皮质醇）
+SECURE_LO = 40.0            # trust ≤ 40 视作不安全，≥ 80 视作很安全
+DIM_HALF_SECURE = 0.80      # 很安全时，八维退得比基准快 20%
+DIM_HALF_INSECURE = 1.20    # 不安全时慢 20%
+CORTISOL_SECURE = 0.55      # 很安全时，一次负面只激起 55% 的皮质醇
+CORTISOL_INSECURE = 1.15    # 不安全时放大到 115%
 
 KNOT_RETIRE_H = 168.0
 KNOT_FLOOR = 0.08
@@ -369,6 +375,29 @@ def _phase(st: dict) -> dict:
     return ph
 
 
+def _security(st: dict) -> float:
+    """0（不安全）… 1（很安全）：只用来调节恢复速度和压力反应，不上面板。"""
+    try:
+        tr = float((st.get("affection") or {}).get("level", 60.0))
+    except Exception:
+        tr = 60.0
+    return max(0.0, min(1.0, (tr - SECURE_LO) / (80.0 - SECURE_LO)))
+
+
+def _arousal(st: dict) -> float:
+    """这一下的唤醒度 0…1：八维瞬时层 + 去甲肾上腺素/皮质醇的偏离。记忆写入拿它当权重。"""
+    try:
+        h = st.get("hormones") or {}
+        na = (float(h.get("noradrenaline", 50)) - 50) / 50
+        cor = (float(h.get("cortisol", 50)) - 50) / 50
+        ph = st.get("_phase") or {}
+        dims = st.get("surface", {}).get("dims") or {}
+        hot = sum(max(0.0, float(dims.get(k, 0)) - float(ph.get(k, 0))) for k in DIMS)
+        return max(0.0, min(1.0, hot / 6.0 + max(0.0, na) * 0.25 + max(0.0, cor) * 0.15))
+    except Exception:
+        return 0.0
+
+
 def _anchor(st: dict) -> float:
     """信任能停在哪：没压着的结时 68，结攒满 3.0 退回 60。"""
     knot_load = sum(float(u.get("weight", 0)) for u in st.get("unresolved", []))
@@ -382,12 +411,14 @@ def tick(st: dict | None = None, now_min: float | None = None) -> dict:
     if mins <= 0.5:
         return st
     km = 1 - math.pow(0.5, mins / (HALF_MOOD_H * 60))
+    _sec = _security(st)
+    _dim_scale = DIM_HALF_SECURE + (DIM_HALF_INSECURE - DIM_HALF_SECURE) * (1 - _sec)
     ph = _phase(st)
     for layer in ("surface", "underlying"):
         v = st[layer]["value"]
         st[layer]["value"] = round(v + (BASELINE - v) * km, 2)
         for k in DIMS:
-            kd = 1 - math.pow(0.5, mins / DIM_HALF.get(k, HALF_DIM_MIN))
+            kd = 1 - math.pow(0.5, mins / (DIM_HALF.get(k, HALF_DIM_MIN) * _dim_scale))
             cur = st[layer]["dims"].get(k, 0.0)
             if layer == "surface":
                 # 先把"瞬时那一小块"快速退掉，剩下的再按维度的半衰走
@@ -522,8 +553,10 @@ def _hormone_event(st: dict, text: str, p: float, n: float, sweet, calm) -> None
     if p > 0:
         add("dopamine", min(14.0, p * 1.1))
         add("serotonin", min(6.0, p * 0.4))
+    _sec = _security(st)
+    _cort_k = CORTISOL_INSECURE + (CORTISOL_SECURE - CORTISOL_INSECURE) * _sec
     if n > 0:
-        add("cortisol", min(16.0, n * 0.9))
+        add("cortisol", min(16.0, n * 0.9 * _cort_k))
         add("serotonin", -min(2.5, n * 0.18))
     if n >= 6:
         add("noradrenaline", min(18.0, n * 1.2))
@@ -552,11 +585,13 @@ def _hormone_pulse(st: dict, dim: str, delta: float) -> None:
     a = min(9.0, abs(float(delta or 0)))
     if a <= 0:
         return
+    _sec = _security(st)
+    _cort_k = CORTISOL_INSECURE + (CORTISOL_SECURE - CORTISOL_INSECURE) * _sec
     if delta > 0:
         add("dopamine", min(14.0, a * 3.2))
         add("serotonin", min(6.0, a * 0.9))
     else:
-        add("cortisol", min(16.0, a * 2.6))
+        add("cortisol", min(16.0, a * 2.6 * _cort_k))
         add("serotonin", -min(2.5, a * 0.35))
     if dim == "sweet":
         add("oxytocin", min(16.0, a * 3.0))
@@ -822,6 +857,8 @@ def show() -> dict:
         "affection": round(TRUST_SHARE * st["affection"]["level"] + (1 - TRUST_SHARE) * float((st.get("warm") or {}).get("value", st["affection"]["level"])), 2),
         "affection_trust": st["affection"]["level"],
         "affection_warm": float((st.get("warm") or {}).get("value", st["affection"]["level"])),
+        "security": round(_security(st), 3),
+        "arousal": round(_arousal(st), 3),
         "history": st["history"][-8:],
         "hormone_sens": {k: round(float(v), 3) for k, v in _hsens_state(st).items()},
         "source": "engine",

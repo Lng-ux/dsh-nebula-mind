@@ -212,7 +212,16 @@ def _hormone_weight(text, emo, imp):
         about_ta = any(k in text for k in ("主人", "他", "你", "master"))
         if about_ta and oxy > 0:
             mul *= 1 + 0.5 * oxy          # 最多 ×1.5：亲近的时候，关于他的事更重
-        return round(min(1.6, max(0.7, mul)), 3)
+        # 依恋安全度：信任高时，关于他的事记得更实；信任低时，难受的事被记得更牢
+        try:
+            tr = float((st.get("affection") or {}).get("level", 60.0))
+        except Exception:
+            tr = 60.0
+        if about_ta and tr > 60:
+            mul *= 1 + min(0.35, 0.35 * (tr - 60) / 40.0)
+        if neg and tr < 55:
+            mul *= 1 + min(0.20, 0.20 * (55.0 - tr) / 55.0)
+        return round(min(1.85, max(0.7, mul)), 3)
     except Exception:
         return 1.0
 
@@ -1706,6 +1715,13 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
     for i, k in enumerate(sorted(_pr, key=lambda x: -_pr[x])):
         rank_graph[k] = i
 
+    # 这一轮的信任值（只在检索末尾用一次，不写盘）
+    try:
+        import mood_engine as _ME
+        _trust = float((( _ME.show() or {}).get("affection_trust")) or 60.0)
+    except Exception:
+        _trust = 60.0
+
     # 哪些旧记忆已经被后来的新版本取代（只打折，不藏起来）
     sup = {}
     for r in read_jsonl("notes.jsonl"):
@@ -1771,6 +1787,9 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
         # 情绪共振：同色且强度够，更容易想起来
         if q_affect and top_dim and d["emo"] == top_dim and d["e"] >= 0.3:
             sc *= 1.0 + cf["w_emo"]
+        # 依恋安全度：信任高的人，关于他的暖记忆更容易浮上来（依恋内部的检索偏向）
+        if _trust >= 65 and d["emo"] in ("happy", "sweet") and d["e"] >= 0.3:
+            sc *= 1.0 + min(0.12, 0.04 * (_trust - 65) / 10.0)
         run = longest_run(query, d["text"])
         if run >= 2:
             sc *= 1.0 + 0.14 * min(run, 4)              # 整段原样命中，抬高

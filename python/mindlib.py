@@ -11,6 +11,8 @@
     sunken_at  什么时候沉下去的
     valid_to   被新记忆取代的时间（null 表示还算数）
     via        来源：他说的 / 我自己想的 / 工具 / 网页
+    dates      这件事发生在哪些日子（可选，YYYY-MM-DD 列表）：补录历史条目时写，
+               摘要按日期窗口取「最近记得的事」；老记录没有这个字段也能读。
 """
 import sys
 
@@ -115,6 +117,52 @@ def age_days(at):
     return 0.0
 
 
+# 补录时收的日期写法：只认下面几种，别把「12 月 5 号」这种自然语言
+# 猜成年份——猜错就是把一件旧事记到今天。
+_AT_IN = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S",
+          "%Y-%m-%d %H:%M", "%Y-%m-%d")
+
+
+def norm_at(s):
+    """把日期/时间归一成 ISO 字符串；认不出返回 None。
+
+    只有日期时原样返回 ``YYYY-MM-DD``（不补一个假的 00:00 或 12:00——
+    补了就等于替这件事编了个发生时刻）。带时间的统一成
+    ``YYYY-MM-DDTHH:MM:SS``，跟记录里的 at 一致。
+    """
+    s0 = str(s or "").strip()
+    for fmt in _AT_IN:
+        try:
+            t = datetime.strptime(s0, fmt)
+        except Exception:
+            continue
+        if fmt == "%Y-%m-%d":
+            return t.strftime("%Y-%m-%d")
+        return t.strftime("%Y-%m-%dT%H:%M:%S")
+    return None
+
+
+def dates_of(rec):
+    """一条记录「发生的日子」：优先 dates，没有就退回 at 的日期部分。
+
+    返回 ``YYYY-MM-DD`` 列表；都没有就给空列表。只读，不改记录。
+    """
+    out = []
+    ds = rec.get("dates") if isinstance(rec, dict) else None
+    if isinstance(ds, str):
+        ds = [ds]
+    if isinstance(ds, (list, tuple)):
+        for d in ds:
+            n = norm_at(d)
+            if n:
+                out.append(n[:10])
+    if not out:
+        n = norm_at((rec or {}).get("at") if isinstance(rec, dict) else None)
+        if n:
+            out.append(n[:10])
+    return out
+
+
 def enrich(rec, default_via="我自己想的", pinned=False):
     """给一条记忆补上新字段；已经有值的保留。返回新 dict（不改原对象）。"""
     r = dict(rec)
@@ -136,6 +184,23 @@ def enrich(rec, default_via="我自己想的", pinned=False):
     r.setdefault("last_hit", None)
     r.setdefault("sunken_at", None)
     r.setdefault("valid_to", None)
+
+    # dates 是可选的：有就归一成 YYYY-MM-DD 列表，没有就不写这个键。
+    # 老记录不带它，读的时候用 dates_of() 退回 at，不用改账本。
+    if "dates" in r:
+        ds = r.get("dates")
+        if isinstance(ds, str):
+            ds = [ds]
+        good = []
+        if isinstance(ds, (list, tuple)):
+            for d in ds:
+                n = norm_at(d)
+                if n and n[:10] not in good:
+                    good.append(n[:10])
+        if good:
+            r["dates"] = good
+        else:
+            r.pop("dates", None)
 
     d = age_days(at)
     r.setdefault("w", weight(r["imp"], r["e"], r["via"], d))

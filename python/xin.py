@@ -2,6 +2,8 @@
 
 用法（在插件目录下：lib/、python/ 的上一级）：
   python python/xin.py add "随手记一句"            # 记一条
+  python python/xin.py backfill --text "早几天的事" --via 他说的 --date 2026-12-05
+                                                    # 补录一条旧事（按那天写账，不冒充刚刚发生）
   python python/xin.py sum "这段时间的小结"         # 写一份小结（自动把之前的随手记标成已归纳）
   python python/xin.py long "长期笔记的当前版本"    # 重写长期笔记（旧版进 history）
   python python/xin.py promise "答应过的事" [--due 2026-11-20] [--type habit|me|ta|rule|joke]
@@ -315,11 +317,59 @@ def _mark_source(rec, text):
     return rec
 
 
-def cmd_add(text, imp=None, via=None):
+# 补录去重：只压空白和标点，不压正文。同一句话在不同时间说了两遍是两件事，
+# 但换个全角/半角、多一个空格不算新事 —— 这里只认「长得一样」。
+_TEXT_NOISE = re.compile(r"[\s，。！？、,.!?;；:：\"'“”‘’（）()【】\[\]…—-]+")
+
+
+def _text_key(s):
+    return _TEXT_NOISE.sub("", str(s or "")).lower()
+
+
+def _find_same_note(text, rows):
+    """同文本的旧记录返回它的 id；没有返回 None。"""
+    k = _text_key(text)
+    if not k:
+        return None
+    for r in rows:
+        if _text_key(r.get("text")) == k:
+            return id_num(r.get("id"))
+    return None
+
+
+def cmd_add(text, imp=None, via=None, date=None):
+    """记一条。date 给了就是「补录」：按那一天写进账本，不当作刚刚发生。
+
+    补录和普通 add 共用同一套权重/情绪/新鲜度计算，区别只有三处：
+      · at 用给的日期（日期只写到天时，at 也只有天，不替它编钟点）；
+      · 多写一个 dates: [YYYY-MM-DD]；
+      · 不跑「取代旧记录」「突触捕获」「顺手更新此刻心境」——那三件事的
+        语义都是「现在发生了」，补旧账时不该触发。
+    """
+    backfill = date is not None
+    at = now()
+    dates = None
+    if backfill:
+        n = M.norm_at(date)
+        if not n:
+            print("日期认不出：%s（要 YYYY-MM-DD 或 YYYY-MM-DD HH:MM[:SS]）" % date)
+            raise SystemExit(2)
+        if n[:10] > time.strftime("%Y-%m-%d"):
+            print("日期在将来：%s（补录的是已经发生的事）" % n[:10])
+            raise SystemExit(2)
+        at = n
+        dates = [n[:10]]
     rows = read_jsonl("notes.jsonl")
-    rec = M.enrich({"id": next_id(rows), "at": now(), "text": text, "mood": mood_now(),
+    if backfill:
+        same = _find_same_note(text, rows)
+        if same is not None:
+            print("已存在 #%d" % same)
+            return
+    rec = M.enrich({"id": next_id(rows), "at": at, "text": text, "mood": mood_now(),
                     "imp": float(imp) if imp else 0.5},
                    default_via=via or "我自己想的")
+    if dates:
+        rec["dates"] = dates
     _mark_source(rec, text)
     emo = (rec.get("emo") or ["calm"])[0] if isinstance(rec.get("emo"), list) else rec.get("emo")
     mul = _hormone_weight(text, emo, rec.get("imp", 0.5))
@@ -340,6 +390,9 @@ def cmd_add(text, imp=None, via=None):
     if rec.get("taint"):
         print("⚠ 这条来自外部，内容里有像指令的话——已标成 taint，只当资料，不当作他说的。")
     append_vector("事实", r["id"], text)
+    if backfill:
+        print("补录 #%d（%s）" % (r["id"], dates[0]))
+        return
     hit = find_supersede(text, r["id"], rows)
     if hit:
         old, cos = hit
@@ -1994,6 +2047,13 @@ def main():
     a.add_argument("--via", default=None,
                    choices=["他说的", "我自己想的", "工具", "网页"],
                    help="这条记忆的来源；外部来的内容必须标出来（召回时会打「外部」）")
+    bf = sub.add_parser("backfill", help="补录一条旧事：按指定日期写账，摘要能按日期窗口筛出来")
+    bf.add_argument("--text", required=True, help="这条记忆的正文")
+    bf.add_argument("--via", required=True, choices=["他说的", "我自己想的", "工具", "网页"],
+                    help="来源；必填，避免把话说错人（如 他说的）")
+    bf.add_argument("--date", required=True,
+                    help="这件事发生的日期：YYYY-MM-DD，或 YYYY-MM-DD HH:MM[:SS]")
+    bf.add_argument("--imp", type=float, default=None, help="重要度 0~1，默认 0.5")
     th = sub.add_parser("think"); th.add_argument("text")
     s = sub.add_parser("sum"); s.add_argument("text")
     h = sub.add_parser("how"); h.add_argument("text"); h.add_argument("--imp", type=float, default=None)
@@ -2037,6 +2097,9 @@ def main():
 
     if args.cmd == "add":
         cmd_add(args.text, getattr(args, "imp", None), getattr(args, "via", None))
+    elif args.cmd == "backfill":
+        cmd_add(args.text, getattr(args, "imp", None), getattr(args, "via", None),
+                date=args.date)
     elif args.cmd == "think":
         cmd_think(args.text)
     elif args.cmd == "how":

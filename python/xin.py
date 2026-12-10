@@ -337,7 +337,7 @@ def _find_same_note(text, rows):
     return None
 
 
-def cmd_add(text, imp=None, via=None, date=None):
+def cmd_add(text, imp=None, via=None, date=None, sep=None, contrast=None, no_supersede=False):
     """记一条。date 给了就是「补录」：按那一天写进账本，不当作刚刚发生。
 
     补录和普通 add 共用同一套权重/情绪/新鲜度计算，区别只有三处：
@@ -370,6 +370,10 @@ def cmd_add(text, imp=None, via=None, date=None):
                    default_via=via or "我自己想的")
     if dates:
         rec["dates"] = dates
+    if sep:
+        rec["sep"] = sep
+    if contrast:
+        rec["contrast"] = contrast
     _mark_source(rec, text)
     emo = (rec.get("emo") or ["calm"])[0] if isinstance(rec.get("emo"), list) else rec.get("emo")
     mul = _hormone_weight(text, emo, rec.get("imp", 0.5))
@@ -393,7 +397,7 @@ def cmd_add(text, imp=None, via=None, date=None):
     if backfill:
         print("补录 #%d（%s）" % (r["id"], dates[0]))
         return
-    hit = find_supersede(text, r["id"], rows)
+    hit = None if no_supersede else find_supersede(text, r["id"], rows)
     if hit:
         old, cos = hit
         old["superseded_by"] = r["id"]
@@ -660,6 +664,8 @@ CONF_DEFAULT = {
     "rrf_k": 12, "graph_hop1": 0.30, "graph_hop2": 0.10,
     "shock_delta": 0.25, "shock_pull": 2,
     "grow_k": 1.7, "half_base": 30, "half_imp": 2.0, "half_emo": 1.5, "min_w": 0.02,
+    # 夜间快波重放（03-hippocampus 的 SWR）：每夜按优先度挑 K 条再过一遍；0 = 关
+    "replay_n": 3,
 }
 
 
@@ -801,6 +807,108 @@ def cmd_reflect(dry=False, quiet=False):
     return len(kept_topics)
 
 
+def _replay_score(cf, imp, e, age, S=1.0):
+    """重放的挑条分数：值得留 × 正在被遗忘（间隔效应）。
+
+    返回 (可召回度 A, 优先度 p)。刚写下的 A≈1 → p≈0，不挑；
+    越接近滑出召回线、（重要/情绪）越高的，p 越大。
+    """
+    H = (cf["half_base"] * (1 + cf["half_imp"] * imp)
+         * (1 + cf["half_emo"] * e) * max(0.05, S))
+    A = (1.0 + max(0.0, age) / max(0.1, H / 3.0)) ** -0.5
+    p = (0.4 + 0.8 * imp + 0.6 * e) * (1.0 - A) * (0.35 + imp)
+    return A, p
+
+
+def cmd_replay(n=None, dry=False):
+    """夜间快波重放（03-hippocampus 的 SWR）。
+
+    口径照人脑的 SWR 证据：挑「最近、带情绪、还没巩固完」的经历，一晚上会
+    反复重放同一段，并且跨夜继续（Stickgold 2005；Neuron 2023 综述；
+    Science 2024 的「快波选出要被记住的经历」）。所以这里不是「每条只抬
+    一次」，而是：
+
+      · 只看最近 `replay_days` 天（默认 14）——太老的不再从重放里补；
+      · 优先度 = 值得留（重要/情绪）× 正在被遗忘（1 − 可召回度）× 重要性；
+        刚写下的可召回度≈1，抬它没用（间隔效应），快滑出召回线的才值当再放一遍；
+      · 同一条最多跨 `replay_repeat` 夜（默认 3）被抬，pinned 不参与。
+
+    仍然只做两件事：把 S 抬一点（走和召回同一条 `_stab_next`）、记一笔
+    `replay.jsonl`。不编新故事、不改原文、不写摘要。
+    """
+    cf = conf()
+    if n is None:
+        try:
+            n = int(cf.get("replay_n") or 0)
+        except Exception:
+            n = 0
+    n = max(0, min(int(n or 0), 200))
+    days = float(os.environ.get("NEBULA_REPLAY_DAYS") or 14)
+    repeat = int(os.environ.get("NEBULA_REPLAY_REPEAT") or 3)
+    if n <= 0:
+        if not dry:
+            print("重放是关的（mind-config.json 里 replay_n=0）；想先看看会挑哪几条，用 --dry。")
+            return 0
+        n = 6   # 试跑：不看配置，先给 6 条预览
+    rows = _all_rows()
+    stablog = _stab_log()
+    # 每条已经被重放过几夜（跨夜累计）
+    rp = {}
+    try:
+        for x in read_jsonl("replay.jsonl"):
+            rid = x.get("rid")
+            if rid is not None:
+                rp[rid] = rp.get(rid, 0) + 1
+    except Exception:
+        pass
+    cands = []
+    for fn, tag, r in rows:
+        if tag not in ("事实", "念想", "约定", "分寸", "过程"):
+            continue
+        if r.get("pinned") or tag in ("约定", "分寸"):
+            continue
+        rid = id_num(r.get("id"))
+        if rp.get(rid, 0) >= repeat:
+            continue
+        _ev = _seen_log().get(rid) or ""
+        _last = (_ev if _ev > (r.get("last_hit") or "") else "") or (r.get("last_hit") or "") or (r.get("at") or "")
+        try:
+            age = M.age_days(_last)
+        except Exception:
+            continue
+        if age > days:
+            continue
+        e = min(1.0, abs(float(r.get("e") or 0.0)))
+        imp = float(r.get("imp") or 0.5)
+        S_now, S_at = _stab_of(r, stablog)
+        S_now = _stab_eff(S_now, S_at)
+        A, p = _replay_score(cf, imp, e, age, S_now)
+        cands.append((p, fn, tag, r, age, A))
+    if not cands:
+        print("最近 %d 天里没有可重放的记忆。" % days)
+        return 0
+    cands.sort(key=lambda x: -x[0])
+    picked = cands[:n]
+    if dry:
+        print("（试跑）今晚会重放 %d 条：" % len(picked))
+        for p, _fn, tag, r, age, A in picked:
+            print("  %.3f %s %s 已 %.1f 天 可召回 %.2f %s" % (
+                p, tag, (r.get("at") or "")[:16], age, A, (r.get("text") or "")[:40]))
+        return len(picked)
+    for p, _fn, tag, r, age, A in picked:
+        rid = id_num(r.get("id"))
+        S0 = max(0.2, float(r.get("stab") or 1.0))
+        S1, _R = _stab_next(cf, r.get("imp") or 0.5, r.get("e") or 0.0, S0, age)
+        if S1 > S0 * 1.0001:
+            append("stab.jsonl", {"rid": rid, "at": now(),
+                                  "s": round(S1, 4), "r": round(_R, 4)})
+        append("replay.jsonl", {"rid": rid, "tag": tag, "at": now(),
+                                "p": round(p, 3), "age_d": round(age, 2),
+                                "a": round(A, 3)})
+    print("夜里重放了 %d 条（按「值得留 × 正在被遗忘」挑的）。" % len(picked))
+    return len(picked)
+
+
 def cmd_consolidate(dry=False):
     """夜间沉淀：按"还新不新 + 被想起来过几次"分层，不删任何东西。
 
@@ -921,6 +1029,14 @@ def cmd_consolidate(dry=False):
                 print("今天没什么起伏（arousal %.1f），不升华" % _day)
         except Exception as _e:
             print("（升华这一步没跑成：%s）" % _e)
+
+    if not dry:
+        try:
+            _rn = int(conf().get("replay_n") or 0)
+            if _rn > 0:
+                cmd_replay(_rn, dry=dry)
+        except Exception as _e:
+            print("（夜里重放没跑成：%s）" % _e)
 
     if not dry:
         try:
@@ -1607,6 +1723,7 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
                          "age_at": r.get("last_hit") or r.get("at") or "",
                          "depth": int(r.get("depth") or 0),
                          "stab": _stab_eff(*_stab_of(r, _sl)),
+                         "sep": r.get("sep") or None, "contrast": r.get("contrast") or None,
                          "pinned": bool(r.get("pinned"))})
     _inv = invalid_ids()
     if _inv:
@@ -1636,6 +1753,16 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
     if not docs:
         print("心事本还是空的。")
         return
+
+    # ── 容量闸 5±2（02-prefrontal）：工作记忆的槽位不是越多越好。
+    # 候选池小的时候收一点、大的时候放一点；调用方显式给了 n（面板、命令）就不动它。
+    try:
+        n = int(n or 5)
+    except Exception:
+        n = 5
+    if n == 5 and not peek:
+        _cap = 3 if len(docs) < 8 else (5 if len(docs) < 30 else 9)
+        n = _cap
 
     # ── scope-before-routing：先按硬谓词缩候选，再排序 ──
     # 依据 ShardMemo：先筛再排，比让低层/无关记忆靠权重沉下去更有效。
@@ -1749,7 +1876,7 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
     # 候选池：每路只留前 N 名再融合。实测（2026-11-25）：我们只有 200 条记忆，
     # 截到 10/20/40/60 都会掉 2~3 题（22/22 → 19~20/22），**默认不截**。
     # 想再试：NEBULA_POOL=20 python/bench.py 对比。
-    _POOL = int(os.environ.get("NEBULA_POOL", "0") or 0)
+    _POOL = int(os.environ.get("NEBULA_POOL", "0") or 0) or max(40, n * 8)
     if _POOL > 0:
         rank_bm = {k: r for k, r in rank_bm.items() if r < _POOL}
         rank_vec = {k: r for k, r in rank_vec.items() if r < _POOL}
@@ -1880,6 +2007,10 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
             if _by:
                 sc *= cf["conflict_damp"]
                 d = dict(d, sup_by=_by)
+        # CA3 补全：字面和语义都没排上、只有图扩散把它带出来的，标一下——
+        # 那不是「看见了」，是「顺着关系想起来的」，读的人该知道差别。
+        if k not in rank_bm and k not in rank_vec and k in rank_graph:
+            d = dict(d, _inferred=True)
         out.append((sc, d, k))
 
     out.sort(key=lambda x: x[1]["at"], reverse=True)     # 同分时新的在前
@@ -1893,6 +2024,32 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
         seen.append(tk)
         if len(picked) >= n:
             break
+
+    # ── 分数断崖：只给真正在榜上的那几条 ────────────────
+    # 第一名往下，分数掉到第一名的 70% 以下就停（最少 3 条，最多 n 条）。
+    # 强命中 → 3 条就够；题面模糊、分数摊平 → 才给满 9。省 token 不硬砍。
+    # peek（面板搜索框/调试）不截，看全貌。
+    if picked and not peek:
+        _top_sc = float(picked[0][0])
+        _cliff = float(os.environ.get("NEBULA_CLIFF", "0.7") or 0.7)
+        _keep = []
+        for _i, _row in enumerate(picked):
+            if _i >= 3 and float(_row[0]) < _top_sc * _cliff:
+                break
+            _keep.append(_row)
+        picked = _keep
+
+    # ── 冲突信号（02-prefrontal 的 ACC）：
+    # 三路各自的第一名如果不在最终结果里，说明「路由之间意见不合」。
+    # 不靠规则合并出一个分数（那会变成第四路），只把它标出来，让人自己看要不要重问。
+    _ch_of, _chan_tops = {}, {}
+    for _cname, _rank in (("bm", rank_bm), ("vec", rank_vec), ("graph", rank_graph)):
+        _tops = [k for k, _ in sorted(_rank.items(), key=lambda x: x[1])[:3]]
+        _chan_tops[_cname] = _tops
+        for _k in _tops:
+            _ch_of.setdefault(_k, []).append(_cname)
+    _picked_keys = {k for _, _, k in picked}
+    _conflict = any(t and t[0] not in _picked_keys for t in _chan_tops.values())
 
     # ── 召回一次，就淡记一次「被想起」──────────────────
     # 只记「哪条、什么时候被想起来」，前 3 条。**不记分、不累加、不改层**——
@@ -1934,13 +2091,20 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
             rows.append({"score": round(float(sc), 4), "tag": d["tag"], "id": d["id"],
                          "at": (d["at"] or "")[:10], "text": d["text"], "via": d.get("via") or "",
                          "depth": int(d.get("depth") or 0), "pinned": bool(d.get("pinned")),
-                         "event": d.get("event") or ""})
+                         "event": d.get("event") or "",
+                         "ch": _ch_of.get(k, []), "inferred": bool(d.get("_inferred")),
+                         "sep": d.get("sep") or None, "contrast": d.get("contrast") or None,
+                         "picked": True})
         _sc_out = {k: (sorted(v) if isinstance(v, set) else v) for k, v in _sc.items()}
-        print(json.dumps({"query": query, "scope": _sc_out, "rows": rows}, ensure_ascii=False))
+        print(json.dumps({"query": query, "scope": _sc_out, "rows": rows,
+                          "conflict": _conflict, "n": n}, ensure_ascii=False))
         return
 
     if _sc:
         print("范围：%s" % scope_label(_sc))
+    if _conflict:
+        _bad = [c for c, t in _chan_tops.items() if t and t[0] not in _picked_keys]
+        print("⚠ 三路意见不合（%s 的第一名没进结果，可以换个问法）" % "/".join(_bad))
 
     for sc, d, k in picked:
         tags = []
@@ -1954,14 +2118,22 @@ def cmd_recall(query, n=5, hybrid=True, peek=False, scope=None):
             tags.append("情·%s" % top_dim)
         if d.get("sup_by"):
             tags.append("已被#%s取代" % d["sup_by"])
+        if d.get("sep"):
+            _sp = d["sep"] or {}
+            tags.append("⟂#%s（%s：%s）" % (d.get("contrast") or "?", _sp.get("aspect") or "差异", _sp.get("value") or ""))
         if d["tag"].startswith("文档"):
             tags.append("档·" + d["tag"].split("·", 1)[1])
         if (d.get("via") or "") in ("网页", "工具", "文档"):
             tags.append("外部")
+        _chs = _ch_of.get(k) or []
+        if _chs:
+            tags.append("头·" + "/".join(_chs))
         if d["tag"] == "判断":
             tags.append("升华")
         elif _cue_ev and str(id_num(d.get("id"))) in _cue_ev:
             tags.append("线索")
+        if d.get("_inferred"):
+            tags.append("补全")
         print("%.3f %s %s %s" % (sc, "[" + " ".join(tags) + "]" if tags else "", d["at"][:10], d["text"][:60]))
 
 DIM_NAME = {"happy": "开心", "calm": "平静", "sweet": "甜", "heartache": "心疼",
@@ -2040,6 +2212,66 @@ time{color:#5f7391;font-size:12px;margin-right:10px}
     print("写好了:", path)
 
 
+
+_SEP_EMBED_TIMEOUT = 2.0
+
+
+def _sep_query_vector(q):
+    """写路径专用：只问常驻的 8902，连不上就返回 None（不走 13 秒的子进程）。"""
+    try:
+        import urllib.request
+        _h = {"content-type": "application/json"}
+        _tok = os.environ.get("NEBULA_EMBED_TOKEN") or ""
+        if _tok:
+            _h["authorization"] = "Bearer " + _tok
+        req = urllib.request.Request(EMBED_SRV,
+                                     data=json.dumps({"text": q}).encode("utf-8"),
+                                     headers=_h)
+        with urllib.request.urlopen(req, timeout=_SEP_EMBED_TIMEOUT) as r:
+            v = json.loads(r.read().decode("utf-8"))
+        if isinstance(v, list) and len(v) > 100:
+            return v
+    except Exception:
+        return None
+    return None
+
+
+def cmd_sep_neighbors(text, n=3, min_cos=0.0):
+    """写入时的「像不像」：只跟已有事实比向量余弦，不做检索融合、不记命中。
+
+    输出 JSON 数组（id / cos / at / text / sep），最多 n 条，按余弦降序。
+    向量服务不在就输出 []——写路径宁可跳过分离，也不拖慢一次 remember。
+    """
+    vecs = load_vectors()
+    qv = _sep_query_vector(text) if vecs else None
+    if not qv:
+        print("[]")
+        return
+    rows = {}
+    for r in read_jsonl("notes.jsonl"):
+        rows[id_num(r.get("id"))] = r
+    best = []
+    for k, v in vecs.items():
+        tag, _, sid = str(k).partition("#")
+        if tag != "事实":
+            continue
+        rid = id_num(sid)
+        r = rows.get(rid)
+        if not r or r.get("until") == 0:
+            continue
+        try:
+            cos = sum(a * b for a, b in zip(qv, v))
+        except Exception:
+            continue
+        if cos < min_cos:
+            continue
+        best.append({"id": rid, "cos": round(cos, 3), "at": str(r.get("at") or "")[:19],
+                     "text": str(r.get("text") or "")[:300],
+                     "sep": r.get("sep") or None})
+    best.sort(key=lambda x: -x["cos"])
+    print(json.dumps(best[:max(1, int(n))], ensure_ascii=False))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2047,6 +2279,13 @@ def main():
     a.add_argument("--via", default=None,
                    choices=["他说的", "我自己想的", "工具", "网页"],
                    help="这条记忆的来源；外部来的内容必须标出来（召回时会打「外部」）")
+    a.add_argument("--sep", default=None, help="区分维度 JSON：{aspect,value}（写入时的分离器给）")
+    a.add_argument("--contrast", default=None, help="跟哪条 #id 相像但不同")
+    a.add_argument("--no-supersede", action="store_true",
+                   help="别让这条去取代旧记录（写入分离器判 distinct 时用）")
+    sn = sub.add_parser("sep-neighbors", help="写入时找像的旧记忆（只做向量近邻，给写路径用）")
+    sn.add_argument("text"); sn.add_argument("--n", type=int, default=3)
+    sn.add_argument("--min-cos", type=float, default=0.0)
     bf = sub.add_parser("backfill", help="补录一条旧事：按指定日期写账，摘要能按日期窗口筛出来")
     bf.add_argument("--text", required=True, help="这条记忆的正文")
     bf.add_argument("--via", required=True, choices=["他说的", "我自己想的", "工具", "网页"],
@@ -2078,6 +2317,9 @@ def main():
     rf = sub.add_parser("reflect"); rf.add_argument("--dry", action="store_true")
     pc = sub.add_parser("consolidate"); pc.add_argument("--dry", action="store_true")
     pr = sub.add_parser("resurface"); pr.add_argument("--dry", action="store_true")
+    rp = sub.add_parser("replay", help="夜间快波重放：按优先度再放一遍最近的记忆")
+    rp.add_argument("--n", type=int, default=None)
+    rp.add_argument("--dry", action="store_true")
     pev = sub.add_parser("event")
     pev.add_argument("title", nargs="?", default=None)
     pev.add_argument("members", nargs="?", default=None)
@@ -2096,7 +2338,17 @@ def main():
     args = ap.parse_args()
 
     if args.cmd == "add":
-        cmd_add(args.text, getattr(args, "imp", None), getattr(args, "via", None))
+        _sep = None
+        if getattr(args, "sep", None):
+            try:
+                _sep = json.loads(args.sep)
+            except Exception:
+                _sep = None
+        cmd_add(args.text, getattr(args, "imp", None), getattr(args, "via", None),
+                sep=_sep, contrast=(getattr(args, "contrast", None) or None),
+                no_supersede=bool(getattr(args, "no_supersede", False)))
+    elif args.cmd == "sep-neighbors":
+        cmd_sep_neighbors(args.text, getattr(args, "n", 3), getattr(args, "min_cos", 0.0))
     elif args.cmd == "backfill":
         cmd_add(args.text, getattr(args, "imp", None), getattr(args, "via", None),
                 date=args.date)
@@ -2135,6 +2387,8 @@ def main():
         cmd_consolidate(args.dry)
     elif args.cmd == "resurface":
         cmd_resurface(getattr(args, "dry", False))
+    elif args.cmd == "replay":
+        cmd_replay(getattr(args, "n", None), getattr(args, "dry", False))
     elif args.cmd == "sink":
         cmd_sink(args.tag, args.id)
     elif args.cmd == "event":

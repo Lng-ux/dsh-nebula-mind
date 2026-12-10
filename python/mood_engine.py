@@ -81,6 +81,13 @@ TOL_WINDOW_MS = 15 * 60 * 1000
 TOL_BASE = 0.7
 TOL_FLOOR = 0.3
 
+# HPA 负反馈（05-hormones）：快项看当下皮质醇，慢项看这几天积下来的负荷。
+# 只压「下一笔事件能加多少」，不动已有的 15 分钟滞后层。
+HPA_FF_FAST = 0.6          # 快反馈：此刻每高 1 个 z 压掉多少
+HPA_FF_SLOW = 0.8          # 慢反馈：积下来的负荷压多少
+HPA_FB_HALF_H = 6.0        # 慢反馈半衰：6 小时
+HPA_FLOOR = 0.35           # 怎么压也不低于三成半，免得情绪彻底钝掉
+
 # 七种"体内的东西"：仿真参数，不是医学值。半衰期单位分钟，基线 50。
 HORMONES = {
     "dopamine":      {"half": 4.0,   "base": 50.0, "name": "多巴胺",   "blurb": "期待、想再来一次"},
@@ -501,6 +508,11 @@ def tick(st: dict | None = None, now_min: float | None = None) -> dict:
     p1 = p0 * (1 - (1 - math.pow(0.5, mins / (HORMONES["cortisol"]["half"] / PHASE_FAST))))
     ph_h["cortisol"] = round(p1, 2)
     horm["cortisol"] = round(_h_clamp(cl + p1), 2)
+    # HPA 慢反馈：负荷跟着皮质醇慢慢涨、6 小时大半衰；它不改此刻的值，
+    # 只决定下一笔压力还能加进去多少（_hpa_f 读它）。
+    _zc = max(0.0, (float(horm.get("cortisol", cb)) - 50) / 50)
+    _fb = float(st.get("_hpa_fb", 0.0))
+    st["_hpa_fb"] = round(max(0.0, _fb + (_zc - _fb) * (1 - math.pow(0.5, mins / (60 * HPA_FB_HALF_H)))), 4)
 
     # RPE 迹：光靠下一次事件打折不够——一小时前那一笔不该还压着现在
     if st.get("_rpe_trace"):
@@ -538,6 +550,15 @@ def _h_clamp(v: float) -> float:
     return max(0.0, min(100.0, float(v)))
 
 
+def _hpa_f(st: dict) -> float:
+    """HPA 负反馈系数 F∈[0.35,1]：皮质醇越高、负荷越重，下一笔增量被压得越小。"""
+    h = st.get("hormones") or {}
+    cor = (float(h.get("cortisol", 50)) - 50) / 50
+    fb = max(0.0, float(st.get("_hpa_fb", 0.0))) if isinstance(st.get("_hpa_fb", 0.0), (int, float)) else 0.0
+    f = 1.0 / (1.0 + HPA_FF_FAST * max(0.0, cor) + HPA_FF_SLOW * fb)
+    return max(HPA_FLOOR, min(1.0, f))
+
+
 def _horm_add(st: dict, k: str, dv: float) -> None:
     """一种激素涨 dv：瞬时层吃六成五，持续层吃剩下的。皮质醇仍走 HPA 延迟。"""
     h = st.setdefault("hormones", {x: y["base"] for x, y in HORMONES.items()})
@@ -548,6 +569,7 @@ def _horm_add(st: dict, k: str, dv: float) -> None:
     dv = float(dv) * sens
     _hsens_fire(st, k, dv)
     if k == "cortisol":
+        dv = dv * _hpa_f(st)          # 负反馈：越高压，加得越少
         t = float(st.get("_cort_target", HORMONES["cortisol"]["base"])) + dv * (1 - hp)
         st["_cort_target"] = round(_h_clamp(t), 2)
         ph["cortisol"] = round(_h_clamp(float(ph.get("cortisol", 0.0)) + dv * hp), 2)

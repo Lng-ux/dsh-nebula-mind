@@ -1524,7 +1524,7 @@ def load_vectors():
     return {it["id"]: it["v"] for it in d.get("items", [])}
 
 
-EMBED_SRV = "http://127.0.0.1:8902/embed"
+EMBED_SRV = os.environ.get("NEBULA_EMBED_SRV") or "http://127.0.0.1:8902/embed"
 
 
 def query_vector(q):
@@ -2236,6 +2236,29 @@ def _sep_query_vector(q):
     return None
 
 
+def _sep_text_neighbors(text, n=3, min_cos=0.0):
+    """没有向量服务时的兜底：字面相似度（difflib）。不碰模型、不联网，给写路径用。"""
+    import difflib
+    q = " ".join(str(text or "").split())
+    if not q:
+        return []
+    scored = []
+    for r in read_jsonl("notes.jsonl"):
+        if r.get("until") == 0 or r.get("superseded_by"):
+            continue
+        t = str(r.get("text") or "")
+        if not t:
+            continue
+        c = difflib.SequenceMatcher(None, q, " ".join(t.split())).ratio()
+        if c < min_cos:
+            continue
+        scored.append({"id": id_num(r.get("id")), "cos": round(c, 3),
+                       "at": str(r.get("at") or "")[:19], "text": t[:300],
+                       "sep": r.get("sep") or None, "src": "text"})
+    scored.sort(key=lambda x: -x["cos"])
+    return scored[:max(1, int(n))]
+
+
 def cmd_sep_neighbors(text, n=3, min_cos=0.0):
     """写入时的「像不像」：只跟已有事实比向量余弦，不做检索融合、不记命中。
 
@@ -2245,7 +2268,8 @@ def cmd_sep_neighbors(text, n=3, min_cos=0.0):
     vecs = load_vectors()
     qv = _sep_query_vector(text) if vecs else None
     if not qv:
-        print("[]")
+        # 向量服务不在（别人机器上没有、或者服务挂了）：退回字面相似度，宁可比得粗，也别让分离整个哑掉
+        print(json.dumps(_sep_text_neighbors(text, n, min_cos), ensure_ascii=False))
         return
     rows = {}
     for r in read_jsonl("notes.jsonl"):
@@ -2267,7 +2291,7 @@ def cmd_sep_neighbors(text, n=3, min_cos=0.0):
             continue
         best.append({"id": rid, "cos": round(cos, 3), "at": str(r.get("at") or "")[:19],
                      "text": str(r.get("text") or "")[:300],
-                     "sep": r.get("sep") or None})
+                     "sep": r.get("sep") or None, "src": "vector"})
     best.sort(key=lambda x: -x["cos"])
     print(json.dumps(best[:max(1, int(n))], ensure_ascii=False))
 

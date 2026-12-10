@@ -37,8 +37,8 @@ const ok = (cond, label) => {
   console.log('ok   ' + label)
 }
 
-const neighbor = (cos = 0.9) => [
-  { id: 101, at: '2026-12-09', text: '旧的一条', cos },
+const neighbor = (cos = 0.9, src) => [
+  { id: 101, at: '2026-12-09', text: '旧的一条', cos, ...(src ? { src } : {}) },
 ]
 const setCands = (n) => { process.env.STUB_CANDS = JSON.stringify(n) }
 
@@ -83,7 +83,25 @@ setCands(neighbor())
 out = await classifySeparation(fakeCtx('{"relation":"same","id":101}'), { session: { id: 's' } }, 'x')
 ok(out === null, '取不到模型时不报错、返回 null')
 
-// 8. 配置里关掉：null
+// 8. 字面近邻（没有向量服务时）：门槛更松，0.5 也要问模型
+setCands(neighbor(0.5, 'text'))
+out = await classifySeparation(
+  fakeCtx('{"relation":"distinct","id":101,"aspect":"日期","value":"今天","value_old":"昨天"}'),
+  agent, 'x',
+)
+ok(out && out.relation === 'distinct', '字面近邻 0.5 会问模型（text 门槛 0.45）')
+
+// 9. 字面近邻但太低：不问
+setCands(neighbor(0.4, 'text'))
+out = await classifySeparation(fakeCtx('{"relation":"same","id":101}'), agent, 'x')
+ok(out === null, '字面近邻 0.4 不问模型')
+
+// 10. 向量近邻 0.5：仍按 0.62 的门槛挡掉
+setCands(neighbor(0.5, 'vector'))
+out = await classifySeparation(fakeCtx('{"relation":"same","id":101}'), agent, 'x')
+ok(out === null, '向量近邻 0.5 仍不问模型')
+
+// 11. 配置里关掉：null
 writeFileSync(join(dir, 'mind-config.json'), JSON.stringify({ sep: { enabled: false } }), 'utf8')
 setCands(neighbor())
 out = await classifySeparation(fakeCtx('{"relation":"same","id":101}'), agent, 'x')

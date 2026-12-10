@@ -48,20 +48,22 @@ ok(rows[1].get("sep", {}).get("value") == "1.4.0", "sep.value 落盘")
 ok(str(rows[1].get("contrast")) == "53679878294", "contrast 落盘")
 
 out = run("sep-neighbors", "把星图 1.4.0 又发了一版，README 重排", "--n", "3")
-try:
-    cands = json.loads(out)
-except Exception:
-    cands = None
-if cands is None:
-    ok(out == "[]", "向量服务不在时安静返回 []")
+cands = json.loads(out)
+ok(isinstance(cands, list), "sep-neighbors 返回数组")
+if cands and cands[0].get("src") == "vector":
+    ok(cands[0]["id"] in [1, 2], "找到的是账本里的两条之一")
+    ok(float(cands[0]["cos"]) > 0.5, "余弦 > 0.5（像的能认出来）")
+    ok(cands[0].get("sep", {}).get("aspect") == "版本", "带回了旧记录的区分维度")
 else:
-    ok(isinstance(cands, list), "sep-neighbors 返回数组")
-    if cands:
-        ok(cands[0]["id"] in [1, 2], "找到的是账本里的两条之一")
-        ok(float(cands[0]["cos"]) > 0.5, "余弦 > 0.5（像的能认出来）")
-        ok(cands[0].get("sep", {}).get("aspect") == "版本", "带回了旧记录的区分维度")
-    else:
-        print("（向量服务不在，跳过相似度断言）")
+    print("（向量服务不在，这一轮走字面兜底，跳过余弦断言）")
+
+# 没有向量服务（别人机器上、或 8902 挂了）：必须退回字面相似度，而不是直接哑掉
+env2 = dict(env, NEBULA_EMBED_SRV="http://127.0.0.1:9/embed")
+r2 = subprocess.run([PY, "-X", "utf8", XIN, "sep-neighbors", "把星图 1.4.0 又发了一版，README 重排"],
+                    capture_output=True, env=env2, timeout=60)
+lst = json.loads(r2.stdout.decode("utf-8", "ignore").strip() or "[]")
+ok(isinstance(lst, list), "没有向量服务时也不报错")
+ok(all(str(c.get("src")) == "text" for c in lst), "兜底结果标了 src=text")
 
 # 删除条目不参与
 rows[0]["until"] = 0

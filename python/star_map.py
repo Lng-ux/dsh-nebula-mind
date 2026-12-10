@@ -97,7 +97,8 @@ def build():
                       ("promises.jsonl", "约定"), ("tacts.jsonl", "分寸"),
                       ("procedures.jsonl", "过程"), ("profile.jsonl", "画像")):
         for r in load_jsonl(name):
-            txt = r.get("text") or r.get("content") or ""
+            txt = (r.get("text") or r.get("content") or ""
+                   or (r.get("topic") or "") + ("：" + r["why"] if r.get("why") else ""))
             if not txt:
                 continue
             at = r.get("at") or ""

@@ -1,4 +1,4 @@
-#星云心枢 dsh-nebula-mind
+#记忆星图 ·dsh-nebula-mind
 
 给 DeepSeek Harness 用的外置长期记忆。它把「记得你」这件事从上下文窗口里拿出来，放进硬盘：换会话、压缩上下文、重启应用，记忆都还在。
 

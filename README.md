@@ -392,7 +392,7 @@ sc *= 1.0 + w_emo
 
 ### 4.12 写入时的分离：像但不同
 
-写入前先量一次近邻：新这条的向量跟账本里最近的「事实」比，最近邻余弦 ≥ 0.62 才叫一次模型——目标跟判官同源（当前会话的模型），300 token、temperature 0.1、思考档关掉（`reasoningEffort: "off"`）。模型只回答三选一：
+写入前先量一次近邻：新这条的向量跟账本里最近的「事实」比，最近邻余弦 ≥ 0.62 才叫一次模型——目标跟判官同源（当前会话的模型），300 token、temperature 0.1，先带 `reasoningEffort: "off"` 试；模型不支持这个档位（DSH 会在发请求前拒掉）就去掉它、跟随模型默认重试一次，上限放到 4096。模型只回答三选一：
 
 - `same`：同一件事换了个说法 → 不写，回「和 #id 是同一件事」；
 - `refine`：同一件事更完整或更新的版本 → 照写；
@@ -585,7 +585,7 @@ python python/star_map.py --health
 2. **本地筛**：没写就看这一轮有没有情绪信号（57 个词，加上连续感叹号、问号、省略号）。一条都没有就不叫模型，「嗯嗯」「把标题改成八瓣了」这类直接跳过。
 3. **判官兜底**：信号够了才调一次模型。它先按 OCC 做评价（目标推进还是受阻、是谁造成的、确定不确定），再给 VAD 三维和一句第一人称的由来。
 
-判官调的是当前会话的模型（跟分离器同源），`maxTokens` 900、temperature 0.2、思考档关掉（`reasoningEffort: "off"`）——思考开着会把额度全花在想上，正文一个字都留不下；1.4.2 之前判官和分离器偶尔「哑掉」，根子就在这里。
+判官调的是当前会话的模型（跟分离器同源），`maxTokens` 900、temperature 0.2。先带 `reasoningEffort: "off"` 试；模型不支持这个档位时，DSH 会在发请求前拒掉（`UNSUPPORTED_REASONING_EFFORT`），这时去掉这个字段、跟随模型默认重试一次，输出上限放到 4096——思考开着会把额度全花在想上，正文一个字都留不下。判官只在每轮结束（`turn/end`）之后跑一次，一轮一次；只认真人发来的消息（`user` / `qq`），宿主注入的 `runtime-context`、`time-context` 这些不算「对方这轮说」。
 
 提到情绪词不等于有情绪。引用、转述、讨论、改标签这类句子一律按 0 分算。三层豁免：句中出现「标错 / 名词 / 词表」直接当谈词；词前 4 字有「说 / 讲 / 以为 / 不是」当提及；词被引号包住也算提及。
 
@@ -1169,15 +1169,22 @@ python -W error::SyntaxWarning -m py_compile python/*.py
 npm test
 ```
 
-三条测试、共 40 条检查：
+八组测试、共 87 条检查：
 
 | 文件 | 检查什么 | 条数 |
 |---|---|---|
 | `test/config-merge.mjs` | 保存配置时只覆盖提交的键，`emotion` / `mood` / 未知段原样保留 | 5 条断言 |
 | `test/inject-scope.mjs` | 范围归一化、路径前缀匹配、三种模式的命中判定 | 17 条 |
 | `test/inject-host.mjs` | 两条注入路由、写配置、会话/工作区列表、归档过滤、非本机写请求被挡 | 18 条 |
+| `test/sep_host.mjs` | 写入分离的宿主侧：三种关系解析、近邻门槛、字面兜底门槛、模型不可用兜底、开关 | 11 条 |
+| `test/llm_effort.mjs` | 模型不支持 `reasoningEffort: "off"` 时自动去掉字段重试，支持时只调一次 | 9 条 |
+| `test/judge_gate.mjs` | 宿主提示不算用户消息、`turn/end` 门、key 稳定 | 10 条 |
+| `test/sep_test.py` | 没有向量服务时字面近邻兜底（`src=text`） | 13 条 |
+| `test/nosup_test.py` | `--no-supersede` 不取代旧条 | 4 条 |
 
 `inject-host.mjs` 会在临时目录里起一个假宿主和假 HTTP 服务，不会碰真实数据。
+
+另有三个不挂在 `npm test` 里：`node test/backfill.mjs`（44 条）、`python test/hpa.py`（4 条）、`python test/replay.py`（11 条）。
 
 ### 12.5 回归台
 

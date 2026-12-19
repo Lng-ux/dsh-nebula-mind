@@ -43,4 +43,28 @@ assert.equal(Object.prototype.hasOwnProperty.call(out, 'evil'), false)
 out = mergeConfig({ ...DEFAULTS, stages: { M0: 'todo' } }, {}, DEFAULTS, { stages: { M0: 'done', M5: 'ready' } })
 assert.deepEqual(out.stages, { M0: 'done', M5: 'ready' })
 
-console.log('config-merge: 5 assertions ok')
+// 6. 恢复默认走的 DEFAULTS：夜里重放条数必须是 3（2026-12-19 现场：恢复默认后 replay_n 回 0）
+import { readFileSync } from 'node:fs'
+const hostSrc = readFileSync(new URL('../lib/host.js', import.meta.url), 'utf8')
+const dm = hostSrc.match(/const DEFAULTS = \{([\s\S]*?)\n\}/)
+assert.ok(dm, 'host.js 里找得到 DEFAULTS')
+assert.match(dm[1], /replay_n:\s*3\b/, '恢复默认时 replay_n 必须是 3')
+
+// 7. 界面默认值必须跟引擎（xin.py CONF_DEFAULT）一致：同名的键，两边得是同一个数
+const pySrc = readFileSync(new URL('../python/xin.py', import.meta.url), 'utf8')
+const pm = pySrc.match(/CONF_DEFAULT = \{([\s\S]*?)\n\}/)
+assert.ok(pm, 'xin.py 里找得到 CONF_DEFAULT')
+const norm = (v) => {
+  const t = String(v).trim()
+  const n = Number(t)
+  return Number.isFinite(n) && t !== '' ? n : t.replace(/^['"]|['"]$/g, '')
+}
+const hostD = {}
+for (const m of dm[1].matchAll(/([A-Za-z0-9_]+)\s*:\s*([^,\n]+)/g)) hostD[m[1]] = norm(m[2])
+const pyD = {}
+for (const m of pm[1].matchAll(/["']([A-Za-z0-9_]+)["']\s*:\s*([^,\n]+)/g)) pyD[m[1]] = norm(m[2])
+const shared = Object.keys(hostD).filter((k) => k in pyD)
+assert.ok(shared.length >= 20, '两边至少有 20 个同名默认键')
+for (const k of shared) assert.equal(hostD[k], pyD[k], '界面默认值和引擎默认值不一致：' + k)
+
+console.log('config-merge: 7 assertions ok')

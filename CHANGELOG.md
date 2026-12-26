@@ -1,3 +1,14 @@
+## 1.4.8（2026-12-26）
+
+**修复**
+
+- **星图预览 404 / Python 版本过低**：`lib/host.js` 原先优先用 `$NEBULA_PYTHON`，有些机器把它指到别的项目的旧 venv，星图预览起不来。现在优先找 DSH 自带运行时（一般带 numpy，也比环境里的旧 venv 新），找不到才退到 `$NEBULA_PYTHON` 和 PATH；`findPythonW()` 也先跟 `PY` 找同一套运行时里的 `pythonw` 再退回 `$NEBULA_PYTHONW`。
+- **最近情绪往来被截断**：摘要里情绪条目的 `why` 从 22 字放宽到 40 字，一句话里的关键词不再被切掉。
+
+**测试**
+
+- 干净目录冒烟（`NEBULA_HOME` / `NEBULA_MIND` 指向空目录，DSH 自带 Python 3.12.14）：`xin.py add / recall / consolidate --dry / event --candidates --dry`、`mood_engine.py show / feed`、`star_map.py --out` 全部跑通；`npm test` 全绿。
+
 ## 1.4.7（2026-12-22）
 
 **修复**

@@ -1,6 +1,6 @@
 ## 1.4.8（2026-12-26）
 
-npm 上 2026-12-13 曾出现过一个孤立的 `2.0.0`（`latest` 一直停在 1.4.7，仓库没有对应 tag），因此这次 1.4.8 以 `--tag nebula-1x` 发布；`latest` 未改动。
+npm 上 2026-12-13 曾出现过一个孤立的 `2.0.0`（仓库没有对应 tag），`npm publish` 默认拒绝把 `latest` 从 2.0.0 退回 1.4.8，所以先以 `--tag nebula-1x` 发布，随后用 `npm dist-tag add dsh-nebula-mind@1.4.8 latest` 把 `latest` 指到 1.4.8。
 
 **修复**
 

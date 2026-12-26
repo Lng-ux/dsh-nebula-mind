@@ -1,5 +1,7 @@
 ## 1.4.8（2026-12-26）
 
+npm 上 2026-12-13 曾出现过一个孤立的 `2.0.0`（`latest` 一直停在 1.4.7，仓库没有对应 tag），因此这次 1.4.8 以 `--tag nebula-1x` 发布；`latest` 未改动。
+
 **修复**
 
 - **星图预览 404 / Python 版本过低**：`lib/host.js` 原先优先用 `$NEBULA_PYTHON`，有些机器把它指到别的项目的旧 venv，星图预览起不来。现在优先找 DSH 自带运行时（一般带 numpy，也比环境里的旧 venv 新），找不到才退到 `$NEBULA_PYTHON` 和 PATH；`findPythonW()` 也先跟 `PY` 找同一套运行时里的 `pythonw` 再退回 `$NEBULA_PYTHONW`。
